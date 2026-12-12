@@ -217,13 +217,21 @@
   // --- Rendern ---
   function shopLabel(key) { return key ? key : 'Ohne Geschäft'; }
 
+  // Anzeigereihenfolge: offene Einträge zuerst, erledigte ganz hinten.
+  // Das Array `items` bleibt unverändert, daher erscheint ein reaktivierter
+  // Eintrag automatisch wieder an seiner ursprünglichen Position.
+  function displayItems() {
+    return items.filter(i => !i.done).concat(items.filter(i => i.done));
+  }
+
   function render() {
     listWrap.innerHTML = '';
+    const view = displayItems();
 
     if (grouped) {
       const order = [];
       const map = new Map();
-      for (const it of items) {
+      for (const it of view) {
         const key = it.shop || '';
         if (!map.has(key)) { map.set(key, []); order.push(key); }
         map.get(key).push(it);
@@ -269,7 +277,7 @@
     } else {
       const ul = document.createElement('ul');
       ul.className = 'list';
-      for (const it of items) ul.appendChild(itemEl(it, true));
+      for (const it of view) ul.appendChild(itemEl(it, true));
       listWrap.appendChild(ul);
     }
 
@@ -503,6 +511,7 @@
       if (grouped && overLi.dataset.shopkey !== dragKey) return; // nur innerhalb des Geschäfts
       const overItem = items.find(i => i.id === overLi.dataset.id);
       if (!overItem) return;
+      if (overItem.done !== dragItem.done) return; // offene und erledigte nicht vermischen
       const rect = overLi.getBoundingClientRect();
       const before = e.clientY < rect.top + rect.height / 2;
       // Array synchron halten
