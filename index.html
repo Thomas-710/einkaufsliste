@@ -107,7 +107,7 @@
         <h2>🗂 Kategorie wählen</h2>
         <button class="sheet-x" aria-label="Schließen" data-cat-pick-close>✕</button>
       </div>
-      <p class="sheet-hint">Tippe eine Kategorie an. „Automatisch“ ordnet nach dem Artikelnamen ein.</p>
+      <p class="sheet-hint">Tippe eine Kategorie an. „Automatisch“ nutzt zuerst deine gemerkte Zuordnung für den Namen, dann die Stichwörter, sonst die Auffangkategorie.</p>
       <ul id="cat-pick-list" class="picker-list"></ul>
       <div class="cat-actions">
         <button id="cat-pick-manage" type="button" class="tool subtle">⚙️ Kategorien verwalten</button>
@@ -150,6 +150,10 @@
           <textarea id="cat-ed-kw" rows="6" placeholder="tomate, gurke, paprika, …"></textarea>
         </label>
         <p class="sheet-hint">„brot“ passt zu Brot, Brote und Vollkornbrot (Wortende), aber nicht zu Brotaufstrich – dafür ein eigenes Stichwort anlegen. Längere Stichwörter haben Vorrang. Ein Stichwort gehört immer nur einer Kategorie.</p>
+        <label class="cat-ed-check">
+          <input id="cat-ed-fallback" type="checkbox" />
+          <span><strong>Auffangkategorie</strong><span id="cat-ed-fallback-note" class="cat-ed-note"></span></span>
+        </label>
         <div class="cat-ed-actions">
           <button id="cat-ed-delete" type="button" class="dlg-btn danger">Löschen</button>
           <span class="spacer"></span>

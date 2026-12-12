@@ -251,7 +251,7 @@
   let KEYWORDS = [];
   function rebuildKeywords() {
     KEYWORDS = [];
-    categories.forEach(c => { if (c.fallback) return; (c.kw || '').split(/[,;\n]/).forEach(k => {
+    categories.forEach(c => { (c.kw || '').split(/[,;\n]/).forEach(k => {
       k = normText(k);
       if (k) KEYWORDS.push({ kw: k, cat: c.name, phrase: k.includes(' ') });
     }); });
@@ -544,7 +544,8 @@
   const catEdIcon = document.getElementById('cat-ed-icon');
   const catEdName = document.getElementById('cat-ed-name');
   const catEdKw = document.getElementById('cat-ed-kw');
-  const catEdKwWrap = document.getElementById('cat-ed-kw-wrap');
+  const catEdFallback = document.getElementById('cat-ed-fallback');
+  const catEdFallbackNote = document.getElementById('cat-ed-fallback-note');
   const catEdTitle = document.getElementById('cat-ed-title');
   const catEdDelete = document.getElementById('cat-ed-delete');
   let catEditIndex = null;   // null: Liste sichtbar · -1: neue Kategorie · >=0: Kategorie wird bearbeitet
@@ -567,8 +568,8 @@
       const nm = document.createElement('span'); nm.className = 'cat-nm';
       nm.textContent = c.name;
       const sub = document.createElement('span'); sub.className = 'cat-sub';
-      const kwN = c.fallback ? 0 : (c.kw || '').split(/[,;\n]/).filter(k => k.trim()).length;
-      sub.textContent = c.fallback ? 'für alles Unbekannte' : `${kwN} Stichwörter`;
+      const kwN = (c.kw || '').split(/[,;\n]/).filter(k => k.trim()).length;
+      sub.textContent = (c.fallback ? 'Auffangkategorie · ' : '') + `${kwN} Stichwörter`;
       const info = document.createElement('span'); info.className = 'cat-info';
       info.append(nm, sub);
       const mk = (txt, label, fn, disabled) => {
@@ -600,7 +601,11 @@
     catEdIcon.value = c.icon || '';
     catEdName.value = c.name;
     catEdKw.value = (c.kw || '').split(/[,;\n]/).map(k => k.trim()).filter(Boolean).join(', ');
-    catEdKwWrap.hidden = !!c.fallback;
+    catEdFallback.checked = !!c.fallback;
+    catEdFallback.disabled = !!c.fallback;   // die aktuelle Auffangkategorie bleibt es, bis eine andere gewählt wird
+    catEdFallbackNote.textContent = c.fallback
+      ? 'Das ist die aktuelle Auffangkategorie. Zum Wechseln oder Löschen: bei einer anderen Kategorie „Auffangkategorie“ ankreuzen.'
+      : 'Artikel, die zu keinem Stichwort passen, landen in der Auffangkategorie.';
     catEdDelete.hidden = idx < 0 || !!c.fallback;
     renderCatSheet();
     setTimeout(() => { catEdName.focus(); }, 30);
@@ -629,18 +634,20 @@
       c.name = name; c.icon = icon;
     } else {
       c = { name, icon, kw: '', fallback: false };
-      const fb = categories.findIndex(x => x.fallback);        // neue Kategorien vor „Sonstiges“
+      const fb = categories.findIndex(x => x.fallback);        // neue Kategorien vor der Auffangkategorie
       categories.splice(fb >= 0 ? fb : categories.length, 0, c);
     }
-    if (!c.fallback) {
-      c.kw = kwList.join(',');
-      // ein Stichwort gehört genau einer Kategorie: aus den anderen entfernen
-      const mine = new Set(kwList.map(normText));
-      categories.forEach(o => {
-        if (o === c || o.fallback) return;
-        o.kw = (o.kw || '').split(/[,;\n]/).filter(k => k.trim() && !mine.has(normText(k))).map(k => k.trim()).join(',');
-      });
+    if (catEdFallback.checked && !c.fallback) {                 // Auffangkategorie wechseln
+      categories.forEach(o => { o.fallback = false; });
+      c.fallback = true;
     }
+    c.kw = kwList.join(',');
+    // ein Stichwort gehört genau einer Kategorie: aus den anderen entfernen
+    const mine = new Set(kwList.map(normText));
+    categories.forEach(o => {
+      if (o === c) return;
+      o.kw = (o.kw || '').split(/[,;\n]/).filter(k => k.trim() && !mine.has(normText(k))).map(k => k.trim()).join(',');
+    });
     saveCategories(); catEditIndex = null; renderCatSheet(); render();
     toast('Kategorie gespeichert');
   }

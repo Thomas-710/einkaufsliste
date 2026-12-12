@@ -1,5 +1,5 @@
 /* Offline-Cache für die Einkaufslisten-PWA */
-const CACHE = 'einkaufsliste-v12';
+const CACHE = 'einkaufsliste-v13';
 const ASSETS = [
   './',
   './index.html',
