@@ -8,6 +8,7 @@
   const SET_KEY = 'einkaufsliste.settings.v1';
   const LISTS_KEY = 'einkaufsliste.lists.v1';
   const CAT_KEY = 'einkaufsliste.catlearn.v1';
+  const CATDEF_KEY = 'einkaufsliste.categories.v1';
 
   /** @type {{activeId:string, lists:{id:string,name:string,items:object[]}[]}} */
   let store = loadLists();
@@ -223,23 +224,41 @@
   }
 
   // --- Kategorien ---
-  const CATEGORIES = window.CATEGORIES || [];
-  const FALLBACK_CAT = CATEGORIES.length ? CATEGORIES[CATEGORIES.length - 1].name : 'Sonstiges';
+  // Die Standardliste (categories.js) wird beim ersten Start in den lokalen Speicher kopiert
+  // und lässt sich danach in der App ändern (umbenennen, sortieren, Stichwörter, neu/löschen).
+  const DEFAULT_CATEGORIES = window.CATEGORIES || [];
+  function cloneDefaults() { return DEFAULT_CATEGORIES.map(c => ({ name: c.name, icon: c.icon, kw: c.kw || '', fallback: !!c.fallback })); }
+  function loadCategories() {
+    const v = loadJSON(CATDEF_KEY, null);
+    let list = Array.isArray(v) ? v.filter(c => c && typeof c.name === 'string' && c.name.trim()) : [];
+    list = list.map(c => ({ name: c.name.trim(), icon: c.icon || '', kw: typeof c.kw === 'string' ? c.kw : '', fallback: !!c.fallback }));
+    if (!list.length) list = cloneDefaults();
+    if (!list.some(c => c.fallback)) list.push({ name: 'Sonstiges', icon: '🛒', kw: '', fallback: true });
+    return list;
+  }
+  /** @type {{name:string,icon:string,kw:string,fallback:boolean}[]} */
+  let categories = loadCategories();
+  function saveCategories() { localStorage.setItem(CATDEF_KEY, JSON.stringify(categories)); rebuildKeywords(); }
+  function fallbackCat() { return (categories.find(c => c.fallback) || categories[categories.length - 1]).name; }
   function normText(t) {
     return String(t || '').toLowerCase().replace(/ß/g, 'ss').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
   }
-  const KEYWORDS = [];
-  CATEGORIES.forEach(c => (c.kw || '').split(',').forEach(k => {
-    k = normText(k);
-    if (k) KEYWORDS.push({ kw: k, cat: c.name, phrase: k.includes(' ') });
-  }));
+  let KEYWORDS = [];
+  function rebuildKeywords() {
+    KEYWORDS = [];
+    categories.forEach(c => { if (c.fallback) return; (c.kw || '').split(/[,;\n]/).forEach(k => {
+      k = normText(k);
+      if (k) KEYWORDS.push({ kw: k, cat: c.name, phrase: k.includes(' ') });
+    }); });
+  }
+  rebuildKeywords();
   // Automatische Zuordnung: längstes passendes Stichwort gewinnt.
   // Treffer: Wort == Stichwort, Wort endet auf Stichwort (Zusammensetzung, z.B. „Vollkornbrot“)
   // oder Wort beginnt mit Stichwort + max. 2 Zeichen (Mehrzahl, z.B. „Tomaten“).
   // Sehr kurze Stichwörter (≤ 2 Zeichen) zählen nur bei exaktem Treffer.
   function guessCategory(name) {
     const full = normText(name);
-    if (!full) return FALLBACK_CAT;
+    if (!full) return fallbackCat();
     const words = full.split(/[^a-z0-9]+/).filter(Boolean);
     let best = null, bestLen = 0;
     for (const k of KEYWORDS) {
@@ -251,11 +270,13 @@
       }
       if (hit) { best = k.cat; bestLen = k.kw.length; }
     }
-    return best || FALLBACK_CAT;
+    return best || fallbackCat();
   }
   function catOf(it) {
-    if (it.cat && CATEGORIES.some(c => c.name === it.cat)) return it.cat;
-    return learned[normText(it.name)] || guessCategory(it.name);
+    if (it.cat && categories.some(c => c.name === it.cat)) return it.cat;
+    const l = learned[normText(it.name)];
+    if (l && categories.some(c => c.name === l)) return l;
+    return guessCategory(it.name);
   }
   function learnCat(it) {
     const key = normText(it.name);
@@ -264,7 +285,7 @@
   }
   function groupKeyOf(it) { return groupMode === 'cat' ? catOf(it) : (it.shop || ''); }
   function groupLabel(key) {
-    if (groupMode === 'cat') { const c = CATEGORIES.find(c => c.name === key); return (c ? c.icon + ' ' : '') + key; }
+    if (groupMode === 'cat') { const c = categories.find(c => c.name === key); return (c && c.icon ? c.icon + ' ' : '') + key; }
     return shopLabel(key);
   }
 
@@ -293,7 +314,7 @@
       // feste Reihenfolge anwenden: bekannte Reihenfolge zuerst, neue Geschäfte hinten
       const ordered = [];
       if (groupMode === 'cat') {
-        CATEGORIES.forEach(c => { if (order.includes(c.name)) ordered.push(c.name); });   // feste Supermarkt-Reihenfolge
+        categories.forEach(c => { if (order.includes(c.name)) ordered.push(c.name); });   // eigene Reihenfolge der Kategorien
       } else {
         shopOrder.forEach(k => { if (order.includes(k) && !ordered.includes(k)) ordered.push(k); });
         order.forEach(k => { if (!ordered.includes(k)) ordered.push(k); });
@@ -432,6 +453,161 @@
   function updateShopField() {
     shopFieldLabel.textContent = formShop || 'Ohne Geschäft';
     shopField.classList.toggle('has-shop', !!formShop);
+  }
+
+  // --- Kategorien verwalten (Sheet) ---
+  const catSheet = document.getElementById('cat-sheet');
+  const catListEl = document.getElementById('cat-sheet-list');
+  const catListView = document.getElementById('cat-list-view');
+  const catEditor = document.getElementById('cat-editor');
+  const catEdIcon = document.getElementById('cat-ed-icon');
+  const catEdName = document.getElementById('cat-ed-name');
+  const catEdKw = document.getElementById('cat-ed-kw');
+  const catEdKwWrap = document.getElementById('cat-ed-kw-wrap');
+  const catEdTitle = document.getElementById('cat-ed-title');
+  const catEdDelete = document.getElementById('cat-ed-delete');
+  let catEditIndex = null;   // null: Liste sichtbar · -1: neue Kategorie · >=0: Kategorie wird bearbeitet
+
+  function openCatSheet() { catEditIndex = null; renderCatSheet(); catSheet.hidden = false; }
+  function closeCatSheet() { catSheet.hidden = true; catEditIndex = null; }
+
+  function renderCatSheet() {
+    const editing = catEditIndex !== null;
+    catListView.hidden = editing;
+    catEditor.hidden = !editing;
+    if (editing) return;
+    catListEl.innerHTML = '';
+    const counts = new Map();
+    items.forEach(i => { const k = catOf(i); counts.set(k, (counts.get(k) || 0) + 1); });
+    categories.forEach((c, idx) => {
+      const li = document.createElement('li');
+      li.className = 'cat-row';
+      const ic = document.createElement('span'); ic.className = 'cat-ic'; ic.textContent = c.icon || '🏷️';
+      const nm = document.createElement('span'); nm.className = 'cat-nm';
+      nm.textContent = c.name;
+      const sub = document.createElement('span'); sub.className = 'cat-sub';
+      const kwN = c.fallback ? 0 : (c.kw || '').split(/[,;\n]/).filter(k => k.trim()).length;
+      sub.textContent = c.fallback ? 'für alles Unbekannte' : `${kwN} Stichwörter`;
+      const info = document.createElement('span'); info.className = 'cat-info';
+      info.append(nm, sub);
+      const mk = (txt, label, fn, disabled) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'cat-btn'; b.textContent = txt;
+        b.setAttribute('aria-label', label); b.disabled = !!disabled;
+        b.addEventListener('click', fn);
+        return b;
+      };
+      li.append(ic, info,
+        mk('▲', 'Nach oben', () => moveCategory(idx, -1), idx === 0),
+        mk('▼', 'Nach unten', () => moveCategory(idx, 1), idx === categories.length - 1),
+        mk('✎', 'Bearbeiten', () => startCatEdit(idx)));
+      catListEl.appendChild(li);
+    });
+  }
+
+  function moveCategory(idx, dir) {
+    const to = idx + dir;
+    if (to < 0 || to >= categories.length) return;
+    [categories[idx], categories[to]] = [categories[to], categories[idx]];
+    saveCategories(); renderCatSheet(); render();
+  }
+
+  function startCatEdit(idx) {
+    catEditIndex = idx;
+    const c = idx >= 0 ? categories[idx] : { name: '', icon: '', kw: '', fallback: false };
+    catEdTitle.textContent = idx >= 0 ? 'Kategorie bearbeiten' : 'Neue Kategorie';
+    catEdIcon.value = c.icon || '';
+    catEdName.value = c.name;
+    catEdKw.value = (c.kw || '').split(/[,;\n]/).map(k => k.trim()).filter(Boolean).join(', ');
+    catEdKwWrap.hidden = !!c.fallback;
+    catEdDelete.hidden = idx < 0 || !!c.fallback;
+    renderCatSheet();
+    setTimeout(() => { catEdName.focus(); }, 30);
+  }
+
+  function renameCategory(oldName, newName) {
+    const fix = (arr) => arr.forEach(i => { if (i.cat === oldName) i.cat = newName; });
+    store.lists.forEach(l => fix(l.items));
+    fix(items);
+    Object.keys(learned).forEach(k => { if (learned[k] === oldName) learned[k] = newName; });
+    if (collapsed.has('cat:' + oldName)) { collapsed.delete('cat:' + oldName); collapsed.add('cat:' + newName); }
+    persistLists(); saveLearned(); saveSettings();
+  }
+
+  function saveCatEdit() {
+    const name = catEdName.value.trim();
+    const icon = catEdIcon.value.trim();
+    if (!name) { toast('Bitte einen Namen eingeben'); return; }
+    const idx = catEditIndex;
+    if (categories.some((c, i) => i !== idx && normText(c.name) === normText(name))) { toast('Diese Kategorie gibt es schon'); return; }
+    const kwList = catEdKw.value.split(/[,;\n]/).map(k => k.trim()).filter(Boolean);
+    let c;
+    if (idx >= 0) {
+      c = categories[idx];
+      if (c.name !== name) renameCategory(c.name, name);
+      c.name = name; c.icon = icon;
+    } else {
+      c = { name, icon, kw: '', fallback: false };
+      const fb = categories.findIndex(x => x.fallback);        // neue Kategorien vor „Sonstiges“
+      categories.splice(fb >= 0 ? fb : categories.length, 0, c);
+    }
+    if (!c.fallback) {
+      c.kw = kwList.join(',');
+      // ein Stichwort gehört genau einer Kategorie: aus den anderen entfernen
+      const mine = new Set(kwList.map(normText));
+      categories.forEach(o => {
+        if (o === c || o.fallback) return;
+        o.kw = (o.kw || '').split(/[,;\n]/).filter(k => k.trim() && !mine.has(normText(k))).map(k => k.trim()).join(',');
+      });
+    }
+    saveCategories(); catEditIndex = null; renderCatSheet(); render();
+    toast('Kategorie gespeichert');
+  }
+
+  async function deleteCategoryAt(idx) {
+    const c = categories[idx];
+    if (!c || c.fallback) return;
+    const n = items.filter(i => catOf(i) === c.name).length;
+    const ok = await dialogConfirm('Kategorie löschen',
+      `„${c.name}“ wirklich löschen?${n ? ` ${n} Artikel in der aktuellen Liste werden neu zugeordnet (zu „${fallbackCat()}“, falls kein anderes Stichwort passt).` : ''}`,
+      'Löschen', 'Abbrechen', true);
+    if (!ok) return;
+    const clear = (arr) => arr.forEach(i => { if (i.cat === c.name) i.cat = ''; });
+    store.lists.forEach(l => clear(l.items)); clear(items);
+    Object.keys(learned).forEach(k => { if (learned[k] === c.name) delete learned[k]; });
+    collapsed.delete('cat:' + c.name);
+    categories.splice(idx, 1);
+    saveCategories(); saveLearned(); persistLists(); saveSettings();
+    catEditIndex = null; renderCatSheet(); render();
+    toast('Kategorie gelöscht');
+  }
+
+  async function resetCategories() {
+    const ok = await dialogConfirm('Standard wiederherstellen',
+      'Namen, Reihenfolge und Stichwörter aller Kategorien werden auf die Standardliste zurückgesetzt. Eigene Kategorien gehen verloren.',
+      'Zurücksetzen', 'Abbrechen', true);
+    if (!ok) return;
+    categories = cloneDefaults();
+    const valid = (n) => categories.some(c => c.name === n);
+    const clean = (arr) => arr.forEach(i => { if (i.cat && !valid(i.cat)) i.cat = ''; });
+    store.lists.forEach(l => clean(l.items)); clean(items);
+    Object.keys(learned).forEach(k => { if (!valid(learned[k])) delete learned[k]; });
+    saveCategories(); saveLearned(); persistLists();
+    renderCatSheet(); render();
+    toast('Standard-Kategorien wiederhergestellt');
+  }
+
+  async function resetLearned() {
+    const n = Object.keys(learned).length;
+    if (!n) { toast('Nichts gemerkt'); return; }
+    const ok = await dialogConfirm('Gemerkte Zuordnungen löschen',
+      `${n} per Verschieben gemerkte Zuordnung(en) vergessen? Die Artikel werden danach wieder automatisch einsortiert.`,
+      'Vergessen', 'Abbrechen', true);
+    if (!ok) return;
+    learned = {}; saveLearned();
+    items.forEach(i => { i.cat = ''; });  // auch manuell gesetzte Zuordnungen in der aktuellen Liste
+    store.lists.forEach(l => l.items.forEach(i => { i.cat = ''; }));
+    persistLists(); render(); toast('Zuordnungen zurückgesetzt');
   }
 
   // --- Aktionen ---
@@ -755,7 +931,7 @@
         shop: col.shop >= 0 ? (r[col.shop] || '').trim() : '',
         done: col.done >= 0 ? truthy(r[col.done]) : false,
         fav: col.fav >= 0 ? truthy(r[col.fav]) : false,
-        cat: col.cat >= 0 ? ((CATEGORIES.find(c => normText(c.name) === normText(r[col.cat])) || {}).name || '') : ''
+        cat: col.cat >= 0 ? ((categories.find(c => normText(c.name) === normText(r[col.cat])) || {}).name || '') : ''
       });
     }
     if (!imported.length) { toast('Keine Artikel gefunden'); return; }
@@ -854,6 +1030,16 @@
   btnGroup.addEventListener('click', () => toggleGroupMode('shop'));
   btnCat.addEventListener('click', () => toggleGroupMode('cat'));
   syncGroupButtons();
+
+  // Kategorien verwalten
+  document.getElementById('btn-cat-edit').addEventListener('click', openCatSheet);
+  catSheet.querySelectorAll('[data-cat-close]').forEach(el => el.addEventListener('click', closeCatSheet));
+  document.getElementById('cat-new').addEventListener('click', () => startCatEdit(-1));
+  document.getElementById('cat-reset').addEventListener('click', resetCategories);
+  document.getElementById('cat-forget').addEventListener('click', resetLearned);
+  document.getElementById('cat-ed-cancel').addEventListener('click', () => { catEditIndex = null; renderCatSheet(); });
+  catEdDelete.addEventListener('click', () => deleteCategoryAt(catEditIndex));
+  catEditor.addEventListener('submit', (e) => { e.preventDefault(); saveCatEdit(); });
 
   document.getElementById('btn-fav').addEventListener('click', openFav);
   const favAutoload = document.getElementById('fav-autoload');
