@@ -421,3 +421,16 @@ ul.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction
 .cat-ed-actions .spacer { flex: 1; }
 .cat-ed-actions [hidden], .cat-editor [hidden] { display: none; }
 .cat-editor[hidden], .cat-view[hidden] { display: none; }
+
+/* Kategorie-Auswahl */
+#cat-pick-sheet { z-index: 46; }
+.picker-sub { display: block; color: var(--muted); font-size: .75rem; font-weight: 400; }
+.cat-field.has-cat { color: var(--text); font-weight: 600; }
+.cat-field.auto-cat { color: var(--text); font-style: italic; }
+.add-form.editing .cat-field { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(245,166,35,.25); }
+.item .itemcat {
+  border: none; background: transparent; cursor: pointer;
+  font-size: 1.1rem; padding: 4px 3px; flex-shrink: 0; opacity: .75;
+}
+.item .itemcat.manual { opacity: 1; }
+.item .itemcat:active { background: var(--green-light); border-radius: 8px; }

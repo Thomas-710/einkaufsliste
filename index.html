@@ -35,6 +35,10 @@
           <span id="shop-field-label" class="shop-field-label">Ohne Geschäft</span>
           <span class="shop-field-chev" aria-hidden="true">▾</span>
         </button>
+        <button id="cat-field" type="button" class="shop-field cat-field" aria-label="Kategorie auswählen">
+          <span id="cat-field-label" class="shop-field-label">Kategorie (auto)</span>
+          <span class="shop-field-chev" aria-hidden="true">▾</span>
+        </button>
       </div>
     </form>
 
@@ -92,6 +96,22 @@
         <input id="shop-new-input" class="shop-new-input" type="text" placeholder="Neues Geschäft…" aria-label="Neues Geschäft" />
         <button type="submit" class="tool">Anlegen</button>
       </form>
+    </div>
+  </div>
+
+  <!-- Kategorie-Auswahl-Sheet -->
+  <div id="cat-pick-sheet" class="sheet" hidden>
+    <div class="sheet-backdrop" data-cat-pick-close></div>
+    <div class="sheet-panel" role="dialog" aria-label="Kategorie wählen">
+      <div class="sheet-head">
+        <h2>🗂 Kategorie wählen</h2>
+        <button class="sheet-x" aria-label="Schließen" data-cat-pick-close>✕</button>
+      </div>
+      <p class="sheet-hint">Tippe eine Kategorie an. „Automatisch“ ordnet nach dem Artikelnamen ein.</p>
+      <ul id="cat-pick-list" class="picker-list"></ul>
+      <div class="cat-actions">
+        <button id="cat-pick-manage" type="button" class="tool subtle">⚙️ Kategorien verwalten</button>
+      </div>
     </div>
   </div>
 

@@ -49,11 +49,16 @@
   const shopSheetList = document.getElementById('shop-sheet-list');
   const shopNewInput = document.getElementById('shop-new-input');
   const shopNewForm = document.getElementById('shop-new-form');
+  const catField = document.getElementById('cat-field');
+  const catFieldLabel = document.getElementById('cat-field-label');
+  const catPickSheet = document.getElementById('cat-pick-sheet');
+  const catPickList = document.getElementById('cat-pick-list');
 
   let editIndex = -1;       // >=0: ein Eintrag wird gerade bearbeitet (Zielposition)
   let suppressClick = 0;    // unterdrückt den Klick direkt nach langem Berühren
   let formShop = '';        // aktuell im Formular gewähltes Geschäft
-  let editCat = '', editName = '';  // Kategorie/Name des gerade bearbeiteten Eintrags
+  let formCat = '';         // im Formular gewählte Kategorie ('' = automatisch)
+  let catTouched = false;   // Kategorie wurde im Formular bewusst gewählt
   let favFilter = '';       // Filter für die Favoritenliste (Anfangsbuchstaben)
 
   // --- Laden / Speichern ---
@@ -391,6 +396,15 @@
     if (showChip && it.shop) { const c = document.createElement('span'); c.className = 'shop-chip'; c.textContent = it.shop; label.appendChild(c); }
     attachLabel(label, it);
 
+    const cb = document.createElement('button');
+    cb.className = 'itemcat' + (explicitCat(it) ? ' manual' : ''); cb.type = 'button';
+    const cn = catOf(it);
+    const cmeta = categories.find(c => c.name === cn);
+    cb.textContent = (cmeta && cmeta.icon) || '🏷️';
+    cb.setAttribute('aria-label', `Kategorie: ${cn} – ändern`);
+    cb.title = `Kategorie: ${cn}`;
+    cb.addEventListener('click', () => pickItemCat(it));
+
     const star = document.createElement('button');
     star.className = 'star' + (it.fav ? ' on' : ''); star.type = 'button';
     star.textContent = it.fav ? '★' : '☆';
@@ -402,7 +416,7 @@
     del.setAttribute('aria-label', 'Löschen');
     del.addEventListener('click', () => removeItem(it.id));
 
-    li.append(drag, check, label, star, del);
+    li.append(drag, check, label, cb, star, del);
     return li;
   }
 
@@ -453,6 +467,73 @@
   function updateShopField() {
     shopFieldLabel.textContent = formShop || 'Ohne Geschäft';
     shopField.classList.toggle('has-shop', !!formShop);
+  }
+
+  // --- Kategorie auswählen (Sheet analog der Geschäft-Auswahl) ---
+  function catLabel(name) {
+    const c = categories.find(c => c.name === name);
+    return (c && c.icon ? c.icon + ' ' : '') + name;
+  }
+  function autoCatLabel(name) { return (name || '').trim() ? catLabel(catOf({ name, cat: '' })) : ''; }
+  function explicitCat(it) { return it.cat && categories.some(c => c.name === it.cat) ? it.cat : ''; }
+  function forgetCat(name) {
+    const key = normText(name);
+    if (key in learned) { delete learned[key]; saveLearned(); }
+  }
+
+  let catPickResolve = null;
+  /** Liefert den Kategorienamen, '' für „automatisch“ oder null bei Abbruch. */
+  function openCatPicker(current, autoHint) {
+    return new Promise(resolve => {
+      catPickResolve = resolve;
+      renderCatPicker(current || '', autoHint || '');
+      catPickSheet.hidden = false;
+    });
+  }
+  function closeCatPicker(value) {
+    catPickSheet.hidden = true;
+    const r = catPickResolve; catPickResolve = null;
+    if (r) r(value);
+  }
+  function renderCatPicker(current, autoHint) {
+    catPickList.innerHTML = '';
+    const mk = (label, sub, value, active) => {
+      const li = document.createElement('li');
+      li.className = 'picker-row' + (active ? ' active' : '');
+      const t = document.createElement('span'); t.className = 'picker-name'; t.textContent = label;
+      if (sub) { const u = document.createElement('span'); u.className = 'picker-sub'; u.textContent = sub; t.appendChild(u); }
+      li.appendChild(t);
+      if (active) { const c = document.createElement('span'); c.className = 'picker-check'; c.textContent = '✓'; li.appendChild(c); }
+      li.addEventListener('click', () => closeCatPicker(value));
+      catPickList.appendChild(li);
+    };
+    mk('✨ Automatisch', autoHint ? `aktuell: ${autoHint}` : 'nach Artikelname', '', current === '');
+    categories.forEach(c => mk((c.icon ? c.icon + ' ' : '') + c.name, '', c.name, c.name === current));
+  }
+  function updateCatField() {
+    if (formCat && !categories.some(c => c.name === formCat)) formCat = '';
+    const typed = itemInput.value.trim();
+    let text, cls = '';
+    if (formCat) { text = catLabel(formCat); cls = 'has-cat'; }
+    else if (typed) { text = autoCatLabel(typed); cls = 'auto-cat'; }
+    else text = 'Kategorie (auto)';
+    catFieldLabel.textContent = text;
+    catField.classList.toggle('has-cat', cls === 'has-cat');
+    catField.classList.toggle('auto-cat', cls === 'auto-cat');
+  }
+  function resetCatField() { formCat = ''; catTouched = false; updateCatField(); }
+
+  // Kategorie eines vorhandenen Eintrags setzen ('' = zurück auf automatisch)
+  function setItemCat(it, value) {
+    if (value) { it.cat = value; learnCat(it); }
+    else { it.cat = ''; forgetCat(it.name); }
+    saveItems(); render();
+    toast(value ? `Kategorie „${value}“ gemerkt` : 'Kategorie wieder automatisch');
+  }
+  async function pickItemCat(it) {
+    const v = await openCatPicker(explicitCat(it), autoCatLabel(it.name));
+    if (v === null) return;
+    setItemCat(it, v);
   }
 
   // --- Kategorien verwalten (Sheet) ---
@@ -611,12 +692,13 @@
   }
 
   // --- Aktionen ---
-  function addItem(name, qty, shop) {
+  function addItem(name, qty, shop, cat) {
     name = (name || '').trim();
     if (!name) return;
     const selIdx = selectedId ? items.findIndex(i => i.id === selectedId) : -1;
     const finalShop = (shop || '').trim() || (selIdx >= 0 ? items[selIdx].shop : '');
-    const it = { id: uid(), name, qty: (qty || '').trim() || '1', shop: finalShop, done: false, fav: false, cat: '' };
+    const it = { id: uid(), name, qty: (qty || '').trim() || '1', shop: finalShop, done: false, fav: false, cat: cat || '' };
+    if (it.cat) learnCat(it);
     if (selIdx >= 0) items.splice(selIdx + 1, 0, it); else items.push(it);
     selectedId = it.id;            // neu eingefügtes Element wird markiert
     saveItems(); saveSettings(); render();
@@ -844,13 +926,14 @@
     itemInput.value = it.name;
     qtyInput.value = it.qty || '1';
     formShop = it.shop || ''; updateShopField();
-    editCat = it.cat || ''; editName = it.name;
+    formCat = explicitCat(it); catTouched = false;
     items.splice(idx, 1);          // vorhandenen Eintrag entfernen (Favoriten unberührt)
     editIndex = idx;               // Zielposition fürs Wiedereinfügen merken
     if (selectedId === id) selectedId = null;
     form.classList.add('editing');
     btnAdd.textContent = '✓';
     btnAdd.setAttribute('aria-label', 'Änderung übernehmen');
+    updateCatField();
     saveItems(); saveSettings(); render();
     window.scrollTo({ top: 0, behavior: 'smooth' });
     itemInput.focus();
@@ -1007,15 +1090,19 @@
     if (editIndex >= 0) {
       const name = itemInput.value.trim();
       if (!name) return;   // ohne Namen nicht übernehmen
-      const it = { id: uid(), name, qty: qtyInput.value.trim() || '1', shop: formShop, done: false, fav: false, cat: name === editName ? editCat : '' };
+      // Kategorie wie im Feld angezeigt übernehmen; bewusst gewählt -> zusätzlich merken
+      const cat = formCat;
+      const it = { id: uid(), name, qty: qtyInput.value.trim() || '1', shop: formShop, done: false, fav: false, cat };
+      if (catTouched) { if (cat) learnCat(it); else forgetCat(name); }
       items.splice(Math.min(editIndex, items.length), 0, it);  // an ursprünglicher Position
       selectedId = it.id;
       endEdit();
       saveItems(); saveSettings(); render();
     } else {
-      addItem(itemInput.value, qtyInput.value, formShop);
+      addItem(itemInput.value, qtyInput.value, formShop, formCat);
     }
     itemInput.value = ''; qtyInput.value = '1';
+    resetCatField();
     itemInput.focus();
   });
 
@@ -1074,6 +1161,15 @@
     if (!name) return;
     closeShopPicker(name);
   });
+  // Kategorie-Auswahl
+  catField.addEventListener('click', async () => {
+    const v = await openCatPicker(formCat, autoCatLabel(itemInput.value));
+    if (v === null) return;
+    formCat = v; catTouched = true; updateCatField();
+  });
+  itemInput.addEventListener('input', updateCatField);
+  catPickSheet.querySelectorAll('[data-cat-pick-close]').forEach(el => el.addEventListener('click', () => closeCatPicker(null)));
+  document.getElementById('cat-pick-manage').addEventListener('click', () => { closeCatPicker(null); openCatSheet(); });
   shopSheet.querySelectorAll('[data-shop-close]').forEach(el => el.addEventListener('click', () => closeShopPicker(null)));
 
   document.getElementById('btn-share').addEventListener('click', shareList);
@@ -1111,5 +1207,6 @@
   persistLists();   // migrierten/aktuellen Stand sichern
   renderListBar();
   updateShopField();
+  updateCatField();
   render();
 })();
