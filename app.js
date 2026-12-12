@@ -7,6 +7,7 @@
   const FAV_KEY = 'einkaufsliste.favorites.v1';
   const SET_KEY = 'einkaufsliste.settings.v1';
   const LISTS_KEY = 'einkaufsliste.lists.v1';
+  const CAT_KEY = 'einkaufsliste.catlearn.v1';
 
   /** @type {{activeId:string, lists:{id:string,name:string,items:object[]}[]}} */
   let store = loadLists();
@@ -16,7 +17,10 @@
   let favorites = loadJSON(FAV_KEY, []);
   let settings = loadJSON(SET_KEY, { grouped: false, collapsed: [], selectedId: null, shopOrder: [], autoloadFav: false });
   let collapsed = new Set(settings.collapsed || []);
-  let grouped = !!settings.grouped;
+  // Gruppierung: 'none' | 'shop' | 'cat'  (alte Einstellung 'grouped' = nach Geschäft)
+  let groupMode = ['none', 'shop', 'cat'].includes(settings.groupMode) ? settings.groupMode : (settings.grouped ? 'shop' : 'none');
+  /** Vom Nutzer gelernte Zuordnungen: normalisierter Artikelname -> Kategorie */
+  let learned = loadJSON(CAT_KEY, {});
   let selectedId = settings.selectedId || null;
   let shopOrder = Array.isArray(settings.shopOrder) ? settings.shopOrder : [];
   let autoloadFav = !!settings.autoloadFav;
@@ -34,6 +38,7 @@
   const fileInput = document.getElementById('file-input');
   const toastEl = document.getElementById('toast');
   const btnGroup = document.getElementById('btn-group');
+  const btnCat = document.getElementById('btn-cat');
   const btnAdd = document.querySelector('.btn-add');
   const favSheet = document.getElementById('fav-sheet');
   const favListEl = document.getElementById('fav-list');
@@ -47,6 +52,7 @@
   let editIndex = -1;       // >=0: ein Eintrag wird gerade bearbeitet (Zielposition)
   let suppressClick = 0;    // unterdrückt den Klick direkt nach langem Berühren
   let formShop = '';        // aktuell im Formular gewähltes Geschäft
+  let editCat = '', editName = '';  // Kategorie/Name des gerade bearbeiteten Eintrags
   let favFilter = '';       // Filter für die Favoritenliste (Anfangsbuchstaben)
 
   // --- Laden / Speichern ---
@@ -62,7 +68,8 @@
       qty: it.qty || '',
       shop: it.shop || '',
       done: !!it.done,
-      fav: !!it.fav
+      fav: !!it.fav,
+      cat: it.cat || ''
     }));
   }
   function loadItemsLegacy() {
@@ -84,13 +91,14 @@
   function activeList() { return store.lists.find(l => l.id === store.activeId) || store.lists[0]; }
   function persistLists() { localStorage.setItem(LISTS_KEY, JSON.stringify(store)); }
   function saveItems() { activeList().items = items; persistLists(); }
+  function saveLearned() { localStorage.setItem(CAT_KEY, JSON.stringify(learned)); }
   function saveFav() { localStorage.setItem(FAV_KEY, JSON.stringify(favorites)); }
   function saveSettings() {
-    settings = { grouped, collapsed: [...collapsed], selectedId, shopOrder, autoloadFav, shops };
+    settings = { groupMode, collapsed: [...collapsed], selectedId, shopOrder, autoloadFav, shops };
     localStorage.setItem(SET_KEY, JSON.stringify(settings));
   }
   function loadFavoritesIntoList() {
-    items = favorites.map(f => ({ id: uid(), name: f.name, qty: f.qty || '1', shop: f.shop || '', done: false, fav: true }));
+    items = favorites.map(f => ({ id: uid(), name: f.name, qty: f.qty || '1', shop: f.shop || '', done: false, fav: true, cat: '' }));
     selectedId = null;
   }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -214,6 +222,52 @@
     toast('Liste gelöscht');
   }
 
+  // --- Kategorien ---
+  const CATEGORIES = window.CATEGORIES || [];
+  const FALLBACK_CAT = CATEGORIES.length ? CATEGORIES[CATEGORIES.length - 1].name : 'Sonstiges';
+  function normText(t) {
+    return String(t || '').toLowerCase().replace(/ß/g, 'ss').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
+  }
+  const KEYWORDS = [];
+  CATEGORIES.forEach(c => (c.kw || '').split(',').forEach(k => {
+    k = normText(k);
+    if (k) KEYWORDS.push({ kw: k, cat: c.name, phrase: k.includes(' ') });
+  }));
+  // Automatische Zuordnung: längstes passendes Stichwort gewinnt.
+  // Treffer: Wort == Stichwort, Wort endet auf Stichwort (Zusammensetzung, z.B. „Vollkornbrot“)
+  // oder Wort beginnt mit Stichwort + max. 2 Zeichen (Mehrzahl, z.B. „Tomaten“).
+  // Sehr kurze Stichwörter (≤ 2 Zeichen) zählen nur bei exaktem Treffer.
+  function guessCategory(name) {
+    const full = normText(name);
+    if (!full) return FALLBACK_CAT;
+    const words = full.split(/[^a-z0-9]+/).filter(Boolean);
+    let best = null, bestLen = 0;
+    for (const k of KEYWORDS) {
+      if (k.kw.length <= bestLen) continue;
+      let hit = false;
+      if (k.phrase) hit = full.includes(k.kw);
+      else for (const w of words) {
+        if (w === k.kw || (k.kw.length > 2 && (w.endsWith(k.kw) || (w.startsWith(k.kw) && w.length - k.kw.length <= 2)))) { hit = true; break; }
+      }
+      if (hit) { best = k.cat; bestLen = k.kw.length; }
+    }
+    return best || FALLBACK_CAT;
+  }
+  function catOf(it) {
+    if (it.cat && CATEGORIES.some(c => c.name === it.cat)) return it.cat;
+    return learned[normText(it.name)] || guessCategory(it.name);
+  }
+  function learnCat(it) {
+    const key = normText(it.name);
+    if (!key || !it.cat) return;
+    learned[key] = it.cat; saveLearned();
+  }
+  function groupKeyOf(it) { return groupMode === 'cat' ? catOf(it) : (it.shop || ''); }
+  function groupLabel(key) {
+    if (groupMode === 'cat') { const c = CATEGORIES.find(c => c.name === key); return (c ? c.icon + ' ' : '') + key; }
+    return shopLabel(key);
+  }
+
   // --- Rendern ---
   function shopLabel(key) { return key ? key : 'Ohne Geschäft'; }
 
@@ -228,28 +282,33 @@
     listWrap.innerHTML = '';
     const view = displayItems();
 
-    if (grouped) {
+    if (groupMode !== 'none') {
       const order = [];
       const map = new Map();
       for (const it of view) {
-        const key = it.shop || '';
+        const key = groupKeyOf(it);
         if (!map.has(key)) { map.set(key, []); order.push(key); }
         map.get(key).push(it);
       }
       // feste Reihenfolge anwenden: bekannte Reihenfolge zuerst, neue Geschäfte hinten
       const ordered = [];
-      shopOrder.forEach(k => { if (order.includes(k) && !ordered.includes(k)) ordered.push(k); });
-      order.forEach(k => { if (!ordered.includes(k)) ordered.push(k); });
+      if (groupMode === 'cat') {
+        CATEGORIES.forEach(c => { if (order.includes(c.name)) ordered.push(c.name); });   // feste Supermarkt-Reihenfolge
+      } else {
+        shopOrder.forEach(k => { if (order.includes(k) && !ordered.includes(k)) ordered.push(k); });
+        order.forEach(k => { if (!ordered.includes(k)) ordered.push(k); });
+      }
 
       for (const key of ordered) {
         const section = document.createElement('section');
         section.className = 'group';
         section.dataset.shopkey = key;
 
+        const cid = groupMode === 'cat' ? 'cat:' + key : key;   // Einklapp-Zustand getrennt je Modus
         const head = document.createElement('div');
-        head.className = 'group-head' + (collapsed.has(key) ? ' collapsed' : '');
+        head.className = 'group-head' + (collapsed.has(cid) ? ' collapsed' : '');
         const chev = document.createElement('span'); chev.className = 'chev'; chev.textContent = '▾';
-        const name = document.createElement('span'); name.className = 'gname'; name.textContent = shopLabel(key);
+        const name = document.createElement('span'); name.className = 'gname'; name.textContent = groupLabel(key);
         const cnt = document.createElement('span'); cnt.className = 'gcount';
         const g = map.get(key);
         cnt.textContent = `(${g.filter(i => !i.done).length}/${g.length})`;
@@ -259,14 +318,15 @@
         gdrag.setAttribute('aria-label', 'Gruppe verschieben');
         gdrag.addEventListener('click', e => e.stopPropagation());
         attachGroupDrag(gdrag, section, key);
-        head.append(chev, name, cnt, line, gdrag);
+        if (groupMode === 'cat') head.append(chev, name, cnt, line);   // Kategorien haben feste Reihenfolge
+        else head.append(chev, name, cnt, line, gdrag);
         head.addEventListener('click', () => {
-          if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key);
+          if (collapsed.has(cid)) collapsed.delete(cid); else collapsed.add(cid);
           saveSettings(); render();
         });
         section.appendChild(head);
 
-        if (!collapsed.has(key)) {
+        if (!collapsed.has(cid)) {
           const ul = document.createElement('ul');
           ul.className = 'list';
           for (const it of g) ul.appendChild(itemEl(it, false));
@@ -290,7 +350,7 @@
     const li = document.createElement('li');
     li.className = 'item' + (it.done ? ' done' : '') + (it.id === selectedId ? ' selected' : '');
     li.dataset.id = it.id;
-    li.dataset.shopkey = it.shop || '';
+    li.dataset.shopkey = groupKeyOf(it);
 
     const drag = document.createElement('button');
     drag.className = 'drag'; drag.type = 'button'; drag.textContent = '≡';
@@ -380,7 +440,7 @@
     if (!name) return;
     const selIdx = selectedId ? items.findIndex(i => i.id === selectedId) : -1;
     const finalShop = (shop || '').trim() || (selIdx >= 0 ? items[selIdx].shop : '');
-    const it = { id: uid(), name, qty: (qty || '').trim() || '1', shop: finalShop, done: false, fav: false };
+    const it = { id: uid(), name, qty: (qty || '').trim() || '1', shop: finalShop, done: false, fav: false, cat: '' };
     if (selIdx >= 0) items.splice(selIdx + 1, 0, it); else items.push(it);
     selectedId = it.id;            // neu eingefügtes Element wird markiert
     saveItems(); saveSettings(); render();
@@ -432,7 +492,7 @@
 
   function addFavoriteToList(fav) {
     const selIdx = selectedId ? items.findIndex(i => i.id === selectedId) : -1;
-    const it = { id: uid(), name: fav.name, qty: fav.qty || '1', shop: fav.shop || '', done: false, fav: true };
+    const it = { id: uid(), name: fav.name, qty: fav.qty || '1', shop: fav.shop || '', done: false, fav: true, cat: '' };
     if (selIdx >= 0) items.splice(selIdx + 1, 0, it); else items.push(it);
     selectedId = it.id;
     saveItems(); saveSettings(); render();
@@ -495,23 +555,31 @@
   function closeFav() { favSheet.hidden = true; }
 
   // --- Drag & Drop (Touch + Maus via Pointer Events) ---
-  let dragItem = null, dragEl = null, dragKey = null;
+  let dragItem = null, dragEl = null, dragKey = null, dragMoved = null;
   function attachDrag(handle, li, it) {
+    // Bewegen/Loslassen auf Fenster-Ebene: Beim Umsetzen im DOM verliert das Griff-Element
+    // sonst die Zeiger-Erfassung und das Loslassen käme nie an.
     handle.addEventListener('pointerdown', (e) => {
       e.preventDefault();
-      dragItem = it; dragEl = li; dragKey = it.shop || '';
+      dragItem = it; dragEl = li; dragKey = groupKeyOf(it); dragMoved = null;
       li.classList.add('dragging');
-      handle.setPointerCapture(e.pointerId);
+      try { handle.setPointerCapture(e.pointerId); } catch {}
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', end);
+      window.addEventListener('pointercancel', end);
     });
-    handle.addEventListener('pointermove', (e) => {
+    const move = (e) => {
       if (!dragEl) return;
       const target = document.elementFromPoint(e.clientX, e.clientY);
       const overLi = target && target.closest && target.closest('.item');
       if (!overLi || overLi === dragEl) return;
-      if (grouped && overLi.dataset.shopkey !== dragKey) return; // nur innerhalb des Geschäfts
+      const overKey = overLi.dataset.shopkey;
+      const cross = groupMode !== 'none' && overKey !== dragKey;
+      if (cross && groupMode !== 'cat') return;  // Geschäfte: nur innerhalb der Gruppe; Kategorien: Wechsel erlaubt
       const overItem = items.find(i => i.id === overLi.dataset.id);
       if (!overItem) return;
       if (overItem.done !== dragItem.done) return; // offene und erledigte nicht vermischen
+      if (cross) { dragItem.cat = overKey; dragKey = overKey; dragEl.dataset.shopkey = overKey; dragMoved = dragItem; }
       const rect = overLi.getBoundingClientRect();
       const before = e.clientY < rect.top + rect.height / 2;
       // Array synchron halten
@@ -520,15 +588,18 @@
       items.splice(before ? ti : ti + 1, 0, dragItem);
       // DOM synchron halten
       overLi.parentNode.insertBefore(dragEl, before ? overLi : overLi.nextSibling);
-    });
+    };
     const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
       if (!dragEl) return;
       dragEl.classList.remove('dragging');
-      dragItem = dragEl = dragKey = null;
+      const moved = dragMoved;
+      dragItem = dragEl = dragKey = dragMoved = null;
+      if (moved) { learnCat(moved); toast(`Kategorie „${moved.cat}“ gemerkt`); }
       saveItems(); render();
     };
-    handle.addEventListener('pointerup', end);
-    handle.addEventListener('pointercancel', end);
   }
 
   // Gruppen-Reihenfolge per Drag der Überschrift
@@ -538,9 +609,12 @@
       e.preventDefault(); e.stopPropagation();
       gDragSec = section;
       section.classList.add('gdragging');
-      handle.setPointerCapture(e.pointerId);
+      try { handle.setPointerCapture(e.pointerId); } catch {}
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', end);
+      window.addEventListener('pointercancel', end);
     });
-    handle.addEventListener('pointermove', (e) => {
+    const move = (e) => {
       if (!gDragSec) return;
       const t = document.elementFromPoint(e.clientX, e.clientY);
       const overSec = t && t.closest && t.closest('.group');
@@ -548,8 +622,11 @@
       const r = overSec.getBoundingClientRect();
       const before = e.clientY < r.top + r.height / 2;
       gDragSec.parentNode.insertBefore(gDragSec, before ? overSec : overSec.nextSibling);
-    });
+    };
     const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
       if (!gDragSec) return;
       gDragSec.classList.remove('gdragging');
       gDragSec = null;
@@ -557,8 +634,6 @@
       shopOrder = [...seq, ...shopOrder.filter(k => !seq.includes(k))]; // merken
       saveSettings(); render();
     };
-    handle.addEventListener('pointerup', end);
-    handle.addEventListener('pointercancel', end);
   }
 
   // --- Eintrag auswählen / bearbeiten (Doppelklick oder langes Berühren) ---
@@ -593,6 +668,7 @@
     itemInput.value = it.name;
     qtyInput.value = it.qty || '1';
     formShop = it.shop || ''; updateShopField();
+    editCat = it.cat || ''; editName = it.name;
     items.splice(idx, 1);          // vorhandenen Eintrag entfernen (Favoriten unberührt)
     editIndex = idx;               // Zielposition fürs Wiedereinfügen merken
     if (selectedId === id) selectedId = null;
@@ -619,8 +695,8 @@
     return /[",;\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
   function toCSV() {
-    const rows = [['Artikel', 'Menge', 'Geschäft', 'Erledigt', 'Favorit']];
-    for (const it of items) rows.push([it.name, it.qty, it.shop, it.done ? 'ja' : 'nein', it.fav ? 'ja' : 'nein']);
+    const rows = [['Artikel', 'Menge', 'Geschäft', 'Erledigt', 'Favorit', 'Kategorie']];
+    for (const it of items) rows.push([it.name, it.qty, it.shop, it.done ? 'ja' : 'nein', it.fav ? 'ja' : 'nein', catOf(it)]);
     return '﻿' + rows.map(r => r.map(csvEscape).join(',')).join('\r\n');
   }
   function parseCSV(text) {
@@ -659,13 +735,13 @@
     if (!rows.length) { toast('Datei ist leer'); return; }
 
     // Spalten anhand der Kopfzeile zuordnen
-    let start = 0, col = { name: 0, qty: 1, shop: 2, done: 3, fav: 4 };
+    let start = 0, col = { name: 0, qty: 1, shop: 2, done: 3, fav: 4, cat: -1 };
     const head = rows[0].map(c => c.trim().toLowerCase());
     const find = (...names) => head.findIndex(h => names.includes(h));
-    if (head.some(h => ['artikel', 'name', 'menge', 'geschäft', 'geschaeft', 'erledigt'].includes(h))) {
+    if (head.some(h => ['artikel', 'name', 'menge', 'geschäft', 'geschaeft', 'erledigt', 'kategorie'].includes(h))) {
       start = 1;
-      const map = { name: find('artikel', 'name'), qty: find('menge', 'anzahl'), shop: find('geschäft', 'geschaeft', 'laden', 'markt'), done: find('erledigt', 'done'), fav: find('favorit', 'favourite', 'favorite', 'star') };
-      col = { name: map.name < 0 ? 0 : map.name, qty: map.qty, shop: map.shop, done: map.done, fav: map.fav };
+      const map = { name: find('artikel', 'name'), qty: find('menge', 'anzahl'), shop: find('geschäft', 'geschaeft', 'laden', 'markt'), done: find('erledigt', 'done'), fav: find('favorit', 'favourite', 'favorite', 'star'), cat: find('kategorie', 'category') };
+      col = { name: map.name < 0 ? 0 : map.name, qty: map.qty, shop: map.shop, done: map.done, fav: map.fav, cat: map.cat };
     }
 
     const imported = [];
@@ -678,7 +754,8 @@
         qty: col.qty >= 0 ? (r[col.qty] || '').trim() : '',
         shop: col.shop >= 0 ? (r[col.shop] || '').trim() : '',
         done: col.done >= 0 ? truthy(r[col.done]) : false,
-        fav: col.fav >= 0 ? truthy(r[col.fav]) : false
+        fav: col.fav >= 0 ? truthy(r[col.fav]) : false,
+        cat: col.cat >= 0 ? ((CATEGORIES.find(c => normText(c.name) === normText(r[col.cat])) || {}).name || '') : ''
       });
     }
     if (!imported.length) { toast('Keine Artikel gefunden'); return; }
@@ -754,7 +831,7 @@
     if (editIndex >= 0) {
       const name = itemInput.value.trim();
       if (!name) return;   // ohne Namen nicht übernehmen
-      const it = { id: uid(), name, qty: qtyInput.value.trim() || '1', shop: formShop, done: false, fav: false };
+      const it = { id: uid(), name, qty: qtyInput.value.trim() || '1', shop: formShop, done: false, fav: false, cat: name === editName ? editCat : '' };
       items.splice(Math.min(editIndex, items.length), 0, it);  // an ursprünglicher Position
       selectedId = it.id;
       endEdit();
@@ -766,12 +843,17 @@
     itemInput.focus();
   });
 
-  btnGroup.addEventListener('click', () => {
-    grouped = !grouped;
-    btnGroup.classList.toggle('active', grouped);
-    saveSettings(); render();
-  });
-  btnGroup.classList.toggle('active', grouped);
+  function syncGroupButtons() {
+    btnGroup.classList.toggle('active', groupMode === 'shop');
+    btnCat.classList.toggle('active', groupMode === 'cat');
+  }
+  function toggleGroupMode(mode) {
+    groupMode = groupMode === mode ? 'none' : mode;   // erneutes Tippen schaltet die Gruppierung aus
+    syncGroupButtons(); saveSettings(); render();
+  }
+  btnGroup.addEventListener('click', () => toggleGroupMode('shop'));
+  btnCat.addEventListener('click', () => toggleGroupMode('cat'));
+  syncGroupButtons();
 
   document.getElementById('btn-fav').addEventListener('click', openFav);
   const favAutoload = document.getElementById('fav-autoload');

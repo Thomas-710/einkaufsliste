@@ -1,9 +1,10 @@
 /* Offline-Cache für die Einkaufslisten-PWA */
-const CACHE = 'einkaufsliste-v9';
+const CACHE = 'einkaufsliste-v10';
 const ASSETS = [
   './',
   './index.html',
   './style.css',
+  './categories.js',
   './app.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
