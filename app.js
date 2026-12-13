@@ -1025,28 +1025,42 @@
   // Doppelklick (Maus) oder langes Berühren (Touch): im Formular bearbeiten
   function attachLabel(label, it) {
     label.addEventListener('dblclick', () => loadForEdit(it.id));
-    let timer = null, pend = null;
-    const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
+    let timer = null, pend = null, start = null;
+    const cancelTimer = () => { if (timer) { clearTimeout(timer); timer = null; } };
+    // Wartet bei einer markierten Zeile darauf, dass die Bewegung die Schwelle überschreitet.
+    // Auf Fenster-Ebene, damit auch eine schnelle Mausbewegung aus der Zeile heraus ankommt.
+    const stopPend = () => {
+      cancelTimer(); pend = null;
+      window.removeEventListener('pointermove', onPendMove);
+      window.removeEventListener('pointerup', stopPend);
+      window.removeEventListener('pointercancel', stopPend);
+    };
+    const onPendMove = (e) => {
+      if (!pend || e.pointerId !== pend.pid) return;
+      if (Math.abs(e.clientX - pend.x) + Math.abs(e.clientY - pend.y) <= 8) return;
+      const p0 = pend;
+      stopPend();
+      const li = label.closest('.item');
+      if (li) startItemDrag({ pointerId: p0.pid, clientX: p0.x, clientY: p0.y }, li, it, label);
+    };
     label.addEventListener('pointerdown', (e) => {
       if (e.button > 0) return;
-      pend = (it.id === selectedId) ? { pid: e.pointerId, x: e.clientX, y: e.clientY } : null;
-      if (e.pointerType === 'mouse') return;
-      const sx = e.clientX, sy = e.clientY;
-      label._start = { sx, sy };
-      timer = setTimeout(() => { timer = null; pend = null; suppressUntil = Date.now() + 600; loadForEdit(it.id); }, 500);
+      stopPend();
+      if (it.id === selectedId) {
+        pend = { pid: e.pointerId, x: e.clientX, y: e.clientY };
+        window.addEventListener('pointermove', onPendMove);
+        window.addEventListener('pointerup', stopPend);
+        window.addEventListener('pointercancel', stopPend);
+      }
+      if (e.pointerType === 'mouse') return;   // Maus bearbeitet per Doppelklick
+      start = { x: e.clientX, y: e.clientY };
+      timer = setTimeout(() => { timer = null; stopPend(); suppressUntil = Date.now() + 600; loadForEdit(it.id); }, 500);
     });
     label.addEventListener('pointermove', (e) => {
-      const st = label._start;
-      if (timer && st && (Math.abs(e.clientX - st.sx) > 10 || Math.abs(e.clientY - st.sy) > 10)) cancel();
-      if (pend && e.pointerId === pend.pid && Math.abs(e.clientX - pend.x) + Math.abs(e.clientY - pend.y) > 8) {
-        const p0 = pend; pend = null; cancel();
-        const li = label.closest('.item');
-        if (li) startItemDrag({ pointerId: p0.pid, clientX: p0.x, clientY: p0.y }, li, it, label);
-      }
+      if (timer && start && (Math.abs(e.clientX - start.x) > 10 || Math.abs(e.clientY - start.y) > 10)) cancelTimer();
     });
-    const stop = () => { cancel(); pend = null; };
-    label.addEventListener('pointerup', stop);
-    label.addEventListener('pointercancel', stop);
+    label.addEventListener('pointerup', cancelTimer);
+    label.addEventListener('pointercancel', cancelTimer);
     label.addEventListener('contextmenu', (e) => e.preventDefault());
     label.addEventListener('click', (e) => {
       if (Date.now() < suppressUntil) { e.preventDefault(); e.stopPropagation(); return; }
