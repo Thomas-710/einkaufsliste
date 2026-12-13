@@ -54,8 +54,9 @@
   const catPickSheet = document.getElementById('cat-pick-sheet');
   const catPickList = document.getElementById('cat-pick-list');
 
-  let editIndex = -1;       // >=0: ein Eintrag wird gerade bearbeitet (Zielposition)
-  let suppressClick = 0;    // unterdrückt den Klick direkt nach langem Berühren
+  let editId = null;        // Id des Eintrags, der gerade im Formular bearbeitet wird (bleibt in der Liste)
+  let editPrevShop = '';    // Geschäft im Formular vor dem Bearbeiten (für „abbrechen“)
+  let suppressUntil = 0;    // bis zu diesem Zeitpunkt wird ein Klick ignoriert (direkt nach langem Berühren/Ziehen)
   let formShop = '';        // aktuell im Formular gewähltes Geschäft
   let formCat = '';         // im Formular gewählte Kategorie ('' = automatisch)
   let catTouched = false;   // Kategorie wurde im Formular bewusst gewählt
@@ -183,7 +184,7 @@
   }
   function switchList(id) {
     if (!store.lists.some(l => l.id === id)) return;
-    if (editIndex >= 0) endEdit();
+    cancelEdit();
     store.activeId = id;
     items = activeList().items;
     selectedId = null;
@@ -305,6 +306,7 @@
   }
 
   function render() {
+    if (editId && !items.some(i => i.id === editId)) cancelEdit(true);   // bearbeiteter Eintrag nicht mehr vorhanden (Liste gewechselt/gelöscht)
     listWrap.innerHTML = '';
     const view = displayItems();
 
@@ -374,7 +376,7 @@
 
   function itemEl(it, showChip) {
     const li = document.createElement('li');
-    li.className = 'item' + (it.done ? ' done' : '') + (it.id === selectedId ? ' selected' : '');
+    li.className = 'item' + (it.done ? ' done' : '') + (it.id === selectedId ? ' selected' : '') + (it.id === editId ? ' editing-row' : '');
     li.dataset.id = it.id;
     li.dataset.shopkey = groupKeyOf(it);
 
@@ -820,139 +822,277 @@
   function closeFav() { favSheet.hidden = true; }
 
   // --- Drag & Drop (Touch + Maus via Pointer Events) ---
-  let dragItem = null, dragEl = null, dragKey = null, dragMoved = null;
-  function attachDrag(handle, li, it) {
-    // Bewegen/Loslassen auf Fenster-Ebene: Beim Umsetzen im DOM verliert das Griff-Element
-    // sonst die Zeiger-Erfassung und das Loslassen käme nie an.
-    handle.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      dragItem = it; dragEl = li; dragKey = groupKeyOf(it); dragMoved = null;
-      li.classList.add('dragging');
-      try { handle.setPointerCapture(e.pointerId); } catch {}
-      window.addEventListener('pointermove', move);
-      window.addEventListener('pointerup', end);
-      window.addEventListener('pointercancel', end);
-    });
-    const move = (e) => {
-      if (!dragEl) return;
-      const target = document.elementFromPoint(e.clientX, e.clientY);
-      const overLi = target && target.closest && target.closest('.item');
-      if (!overLi || overLi === dragEl) return;
-      const overKey = overLi.dataset.shopkey;
-      const cross = groupMode !== 'none' && overKey !== dragKey;
-      if (cross && groupMode !== 'cat') return;  // Geschäfte: nur innerhalb der Gruppe; Kategorien: Wechsel erlaubt
-      const overItem = items.find(i => i.id === overLi.dataset.id);
-      if (!overItem) return;
-      if (overItem.done !== dragItem.done) return; // offene und erledigte nicht vermischen
-      if (cross) { dragItem.cat = overKey; dragKey = overKey; dragEl.dataset.shopkey = overKey; dragMoved = dragItem; }
-      const rect = overLi.getBoundingClientRect();
-      const before = e.clientY < rect.top + rect.height / 2;
-      // Array synchron halten
-      items.splice(items.indexOf(dragItem), 1);
-      let ti = items.indexOf(overItem);
-      items.splice(before ? ti : ti + 1, 0, dragItem);
-      // DOM synchron halten
-      overLi.parentNode.insertBefore(dragEl, before ? overLi : overLi.nextSibling);
-    };
-    const end = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', end);
-      window.removeEventListener('pointercancel', end);
-      if (!dragEl) return;
-      dragEl.classList.remove('dragging');
-      const moved = dragMoved;
-      dragItem = dragEl = dragKey = dragMoved = null;
-      if (moved) { learnCat(moved); toast(`Kategorie „${moved.cat}“ gemerkt`); }
-      saveItems(); render();
-    };
-  }
+  // Der Eintrag folgt nur optisch dem Finger (transform); das DOM bleibt beim Ziehen unverändert.
+  // Markierungen zeigen, in welche Gruppe und an welche Stelle er fällt. Gespeichert wird genau
+  // einmal beim Loslassen. Bricht der Browser die Geste ab, wird nichts verändert.
+  let dnd = null;      // laufender Eintrags-Zug
+  let gdnd = null;     // laufender Gruppen-Zug
+  let dropMarks = [];
 
-  // Gruppen-Reihenfolge per Drag der Überschrift
-  let gDragSec = null;
+  function autoScrollStep(y) {
+    const top = 70, bottom = window.innerHeight - 130;   // unten: Platz für die Werkzeugleiste
+    if (y < top) window.scrollBy(0, -Math.ceil((top - y) / 5));
+    else if (y > bottom) window.scrollBy(0, Math.ceil((y - bottom) / 5));
+  }
+  function clearDropMarks() { dropMarks.forEach(([el, c]) => el.classList.remove(c)); dropMarks = []; }
+  function addDropMark(el, c) { el.classList.add(c); dropMarks.push([el, c]); }
+
+  function startItemDrag(ev, li, it, captureEl) {
+    if (dnd || gdnd) return;
+    dnd = { it, li, pid: ev.pointerId, x0: ev.clientX, y0: ev.clientY, s0: window.scrollY, x: ev.clientX, y: ev.clientY, raf: 0, moved: false };
+    li.classList.add('dragging');
+    try { captureEl.setPointerCapture(ev.pointerId); } catch {}
+    window.addEventListener('pointermove', onDndMove);
+    window.addEventListener('pointerup', onDndEnd);
+    window.addEventListener('pointercancel', onDndCancel);
+    dndFrame();
+  }
+  function onDndMove(e) {
+    if (!dnd || e.pointerId !== dnd.pid) return;
+    dnd.x = e.clientX; dnd.y = e.clientY;
+    if (Math.abs(e.clientX - dnd.x0) + Math.abs(e.clientY - dnd.y0) > 6) dnd.moved = true;
+  }
+  function dndFrame() {
+    if (!dnd) return;
+    const d = dnd;
+    autoScrollStep(d.y);
+    d.li.style.transform = `translate(${d.x - d.x0}px, ${d.y - d.y0 + (window.scrollY - d.s0)}px)`;
+    const drop = computeDrop(d);
+    clearDropMarks();
+    if (drop && d.moved) {
+      if (groupMode !== 'none') {
+        addDropMark(drop.box, 'drop-target');
+        if (drop.key !== groupKeyOf(d.it)) addDropMark(drop.box, 'drop-change');
+      }
+      if (drop.before) addDropMark(drop.before, 'drop-before');
+      else if (drop.last) addDropMark(drop.last, 'drop-after');
+    }
+    d.raf = requestAnimationFrame(dndFrame);
+  }
+  // Wohin würde der Eintrag fallen? Gruppe = die, deren Bereich dem Finger am nächsten ist.
+  function computeDrop(d) {
+    let box = null, key = '';
+    if (groupMode === 'none') box = listWrap;
+    else {
+      let best = Infinity;
+      listWrap.querySelectorAll(':scope > .group').forEach(sec => {
+        const r = sec.getBoundingClientRect();
+        const dist = d.y < r.top ? r.top - d.y : (d.y > r.bottom ? d.y - r.bottom : 0);
+        if (dist < best) { best = dist; box = sec; }
+      });
+      if (!box) return null;
+      key = box.dataset.shopkey || '';
+    }
+    // Offene und erledigte Einträge bleiben getrennt (erledigte stehen immer hinten)
+    const rows = [...box.querySelectorAll('.item')].filter(r => r !== d.li && r.classList.contains('done') === !!d.it.done);
+    let before = null;
+    for (const r of rows) { const rc = r.getBoundingClientRect(); if (d.y < rc.top + rc.height / 2) { before = r; break; } }
+    return { box, key, before, last: before ? null : (rows[rows.length - 1] || null) };
+  }
+  function endDnd() {
+    const d = dnd; if (!d) return null;
+    cancelAnimationFrame(d.raf);
+    window.removeEventListener('pointermove', onDndMove);
+    window.removeEventListener('pointerup', onDndEnd);
+    window.removeEventListener('pointercancel', onDndCancel);
+    d.li.classList.remove('dragging'); d.li.style.transform = '';
+    clearDropMarks();
+    dnd = null;
+    if (d.moved) suppressUntil = Date.now() + 350;   // kein „Markieren“-Klick direkt nach dem Ziehen
+    return d;
+  }
+  function onDndEnd(e) {
+    if (!dnd || e.pointerId !== dnd.pid) return;
+    const d = dnd;
+    d.x = e.clientX; d.y = e.clientY;
+    const drop = computeDrop(d);            // Ziel genau an der Loslass-Position
+    endDnd();
+    if (d.moved && drop) applyDrop(d.it, drop);
+  }
+  function onDndCancel(e) {
+    if (!dnd || e.pointerId !== dnd.pid) return;
+    endDnd();                                // Abbruch durch den Browser: nichts verändern
+  }
+  function applyDrop(it, drop) {
+    const from = items.indexOf(it);
+    if (from < 0) return;
+    let msg = '';
+    if (groupMode === 'cat' && drop.key !== catOf(it)) {
+      it.cat = drop.key; learnCat(it);
+      msg = `Kategorie „${drop.key}“ gemerkt`;
+    } else if (groupMode === 'shop' && drop.key !== (it.shop || '')) {
+      it.shop = drop.key;
+      msg = drop.key ? `Geschäft „${drop.key}“` : 'Ohne Geschäft';
+    }
+    items.splice(from, 1);
+    let at = items.length;
+    const inBox = (i) => groupMode === 'none' || groupKeyOf(i) === drop.key;
+    if (drop.before) {
+      const ref = items.find(i => i.id === drop.before.dataset.id);
+      if (ref) at = items.indexOf(ref);
+    } else {                                 // ans Ende der Gruppe: hinter den letzten passenden Eintrag
+      let last = -1;
+      items.forEach((i, ix) => { if (inBox(i) && !!i.done === !!it.done) last = ix; });
+      if (last < 0) items.forEach((i, ix) => { if (inBox(i)) last = ix; });
+      if (last >= 0) at = last + 1;
+    }
+    items.splice(at, 0, it);
+    // Eingeklappte Zielgruppe aufklappen, sonst wäre der Eintrag danach scheinbar verschwunden
+    if (groupMode !== 'none') {
+      const cid = groupMode === 'cat' ? 'cat:' + drop.key : drop.key;
+      if (collapsed.has(cid)) { collapsed.delete(cid); saveSettings(); }
+    }
+    saveItems(); render();
+    if (msg) toast(msg);
+  }
+  function attachDrag(handle, li, it) {
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.button > 0) return;
+      e.preventDefault();
+      startItemDrag(e, li, it, handle);
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { if (dnd) endDnd(); if (gdnd) endGdnd(); }
+  });
+
+  // Gruppen-Reihenfolge per Zug an der Überschrift (nur bei „Nach Geschäft“)
   function attachGroupDrag(handle, section, key) {
     handle.addEventListener('pointerdown', (e) => {
+      if (e.button > 0 || dnd || gdnd) return;
       e.preventDefault(); e.stopPropagation();
-      gDragSec = section;
+      gdnd = { sec: section, key, pid: e.pointerId, x0: e.clientX, y0: e.clientY, s0: window.scrollY, y: e.clientY, raf: 0, moved: false };
       section.classList.add('gdragging');
       try { handle.setPointerCapture(e.pointerId); } catch {}
-      window.addEventListener('pointermove', move);
-      window.addEventListener('pointerup', end);
-      window.addEventListener('pointercancel', end);
+      window.addEventListener('pointermove', onGMove);
+      window.addEventListener('pointerup', onGEnd);
+      window.addEventListener('pointercancel', onGCancel);
+      gFrame();
     });
-    const move = (e) => {
-      if (!gDragSec) return;
-      const t = document.elementFromPoint(e.clientX, e.clientY);
-      const overSec = t && t.closest && t.closest('.group');
-      if (!overSec || overSec === gDragSec || overSec.parentNode !== gDragSec.parentNode) return;
-      const r = overSec.getBoundingClientRect();
-      const before = e.clientY < r.top + r.height / 2;
-      gDragSec.parentNode.insertBefore(gDragSec, before ? overSec : overSec.nextSibling);
-    };
-    const end = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', end);
-      window.removeEventListener('pointercancel', end);
-      if (!gDragSec) return;
-      gDragSec.classList.remove('gdragging');
-      gDragSec = null;
-      const seq = [...listWrap.querySelectorAll('.group')].map(s => s.dataset.shopkey);
-      shopOrder = [...seq, ...shopOrder.filter(k => !seq.includes(k))]; // merken
-      saveSettings(); render();
-    };
+  }
+  function gTarget(d) {
+    const others = [...listWrap.querySelectorAll(':scope > .group')].filter(sec => sec !== d.sec);
+    for (const sec of others) { const r = sec.getBoundingClientRect(); if (d.y < r.top + r.height / 2) return { before: sec, others }; }
+    return { before: null, others };
+  }
+  function onGMove(e) {
+    if (!gdnd || e.pointerId !== gdnd.pid) return;
+    gdnd.y = e.clientY;
+    if (Math.abs(e.clientY - gdnd.y0) > 6) gdnd.moved = true;
+  }
+  function gFrame() {
+    if (!gdnd) return;
+    const d = gdnd;
+    autoScrollStep(d.y);
+    d.sec.style.transform = `translateY(${d.y - d.y0 + (window.scrollY - d.s0)}px)`;
+    clearDropMarks();
+    const t = gTarget(d);
+    if (!d.moved) { /* noch nicht bewegt: keine Markierung */ }
+    else if (t.before) addDropMark(t.before, 'gdrop-before');
+    else if (t.others.length) addDropMark(t.others[t.others.length - 1], 'gdrop-after');
+    d.raf = requestAnimationFrame(gFrame);
+  }
+  function endGdnd() {
+    const d = gdnd; if (!d) return null;
+    cancelAnimationFrame(d.raf);
+    window.removeEventListener('pointermove', onGMove);
+    window.removeEventListener('pointerup', onGEnd);
+    window.removeEventListener('pointercancel', onGCancel);
+    d.sec.classList.remove('gdragging'); d.sec.style.transform = '';
+    clearDropMarks();
+    gdnd = null;
+    return d;
+  }
+  function onGEnd(e) {
+    if (!gdnd || e.pointerId !== gdnd.pid) return;
+    const d = gdnd; d.y = e.clientY;
+    const t = gTarget(d);
+    endGdnd();
+    if (!d.moved) return;
+    const seq = t.others.map(sec => sec.dataset.shopkey);
+    const at = t.before ? seq.indexOf(t.before.dataset.shopkey) : seq.length;
+    seq.splice(at, 0, d.key);
+    shopOrder = [...seq, ...shopOrder.filter(k => !seq.includes(k))];   // merken
+    saveSettings(); render();
+  }
+  function onGCancel(e) {
+    if (!gdnd || e.pointerId !== gdnd.pid) return;
+    endGdnd();
   }
 
-  // --- Eintrag auswählen / bearbeiten (Doppelklick oder langes Berühren) ---
+  // --- Eintrag auswählen / bearbeiten ---
+  // Einfacher Klick: markieren · markierte Zeile an der Beschriftung ziehen: verschieben
+  // Doppelklick (Maus) oder langes Berühren (Touch): im Formular bearbeiten
   function attachLabel(label, it) {
-    // Maus: Doppelklick lädt zum Bearbeiten
     label.addEventListener('dblclick', () => loadForEdit(it.id));
-    // Touch: langes Berühren (~500 ms) lädt zum Bearbeiten
-    let timer = null, sx = 0, sy = 0;
+    let timer = null, pend = null;
     const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
     label.addEventListener('pointerdown', (e) => {
+      if (e.button > 0) return;
+      pend = (it.id === selectedId) ? { pid: e.pointerId, x: e.clientX, y: e.clientY } : null;
       if (e.pointerType === 'mouse') return;
-      sx = e.clientX; sy = e.clientY;
-      timer = setTimeout(() => { timer = null; suppressClick = Date.now(); loadForEdit(it.id); }, 500);
+      const sx = e.clientX, sy = e.clientY;
+      label._start = { sx, sy };
+      timer = setTimeout(() => { timer = null; pend = null; suppressUntil = Date.now() + 600; loadForEdit(it.id); }, 500);
     });
     label.addEventListener('pointermove', (e) => {
-      if (timer && (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10)) cancel();
+      const st = label._start;
+      if (timer && st && (Math.abs(e.clientX - st.sx) > 10 || Math.abs(e.clientY - st.sy) > 10)) cancel();
+      if (pend && e.pointerId === pend.pid && Math.abs(e.clientX - pend.x) + Math.abs(e.clientY - pend.y) > 8) {
+        const p0 = pend; pend = null; cancel();
+        const li = label.closest('.item');
+        if (li) startItemDrag({ pointerId: p0.pid, clientX: p0.x, clientY: p0.y }, li, it, label);
+      }
     });
-    label.addEventListener('pointerup', cancel);
-    label.addEventListener('pointercancel', cancel);
+    const stop = () => { cancel(); pend = null; };
+    label.addEventListener('pointerup', stop);
+    label.addEventListener('pointercancel', stop);
     label.addEventListener('contextmenu', (e) => e.preventDefault());
-    // einfacher Klick: markieren (unterdrückt, falls gerade lang berührt wurde)
     label.addEventListener('click', (e) => {
-      if (Date.now() - suppressClick < 600) { e.preventDefault(); e.stopPropagation(); return; }
+      if (Date.now() < suppressUntil) { e.preventDefault(); e.stopPropagation(); return; }
       selectItem(it.id);
     });
   }
 
+  // Bearbeiten ändert den Eintrag an Ort und Stelle: er bleibt in der Liste (markiert),
+  // behält Position, Erledigt-Status und Favorit. Abbrechen ändert nichts.
+  const editCancelRow = document.getElementById('edit-cancel-row');
   function loadForEdit(id) {
-    const idx = items.findIndex(i => i.id === id);
-    if (idx < 0) return;
-    const it = items[idx];
+    const it = items.find(i => i.id === id);
+    if (!it) return;
+    if (editId === null) editPrevShop = formShop;
+    editId = id;
     itemInput.value = it.name;
     qtyInput.value = it.qty || '1';
     formShop = it.shop || ''; updateShopField();
     formCat = explicitCat(it); catTouched = false;
-    items.splice(idx, 1);          // vorhandenen Eintrag entfernen (Favoriten unberührt)
-    editIndex = idx;               // Zielposition fürs Wiedereinfügen merken
-    if (selectedId === id) selectedId = null;
     form.classList.add('editing');
+    editCancelRow.hidden = false;
     btnAdd.textContent = '✓';
     btnAdd.setAttribute('aria-label', 'Änderung übernehmen');
     updateCatField();
-    saveItems(); saveSettings(); render();
+    render();
     window.scrollTo({ top: 0, behavior: 'smooth' });
     itemInput.focus();
     try { itemInput.setSelectionRange(0, itemInput.value.length); } catch {}
-    toast('Eintrag geladen – ändern und mit ＋ übernehmen');
+    toast('Eintrag geladen – ändern und mit ✓ übernehmen');
   }
 
   function endEdit() {
-    editIndex = -1;
+    editId = null;
     form.classList.remove('editing');
+    editCancelRow.hidden = true;
     btnAdd.textContent = '＋';
     btnAdd.setAttribute('aria-label', 'Hinzufügen');
+  }
+  // Bearbeiten abbrechen: Formular leeren, Eintrag bleibt unverändert in der Liste
+  function cancelEdit(silent) {
+    if (editId === null) return;
+    endEdit();
+    formShop = editPrevShop; updateShopField();
+    itemInput.value = ''; qtyInput.value = '1';
+    resetCatField();
+    if (!silent) render();
   }
 
   // --- CSV ---
@@ -1094,15 +1234,20 @@
   // --- Events ---
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (editIndex >= 0) {
+    if (editId !== null) {
       const name = itemInput.value.trim();
       if (!name) return;   // ohne Namen nicht übernehmen
-      // Kategorie wie im Feld angezeigt übernehmen; bewusst gewählt -> zusätzlich merken
-      const cat = formCat;
-      const it = { id: uid(), name, qty: qtyInput.value.trim() || '1', shop: formShop, done: false, fav: false, cat };
-      if (catTouched) { if (cat) learnCat(it); else forgetCat(name); }
-      items.splice(Math.min(editIndex, items.length), 0, it);  // an ursprünglicher Position
-      selectedId = it.id;
+      const it = items.find(i => i.id === editId);
+      if (it) {
+        const oldName = it.name, oldShop = it.shop;
+        it.name = name; it.qty = qtyInput.value.trim() || '1'; it.shop = formShop; it.cat = formCat;
+        if (it.fav) {   // Favoriten-Eintrag mitführen
+          const fi = favorites.findIndex(favMatch(oldName, oldShop));
+          if (fi !== -1) { favorites[fi] = { name: it.name, qty: it.qty, shop: it.shop }; saveFav(); }
+        }
+        if (catTouched) { if (it.cat) learnCat(it); else forgetCat(name); }
+        selectedId = it.id;
+      }
       endEdit();
       saveItems(); saveSettings(); render();
     } else {
@@ -1112,6 +1257,9 @@
     resetCatField();
     itemInput.focus();
   });
+
+  document.getElementById('btn-cancel-edit').addEventListener('click', () => { cancelEdit(); itemInput.focus(); });
+  itemInput.addEventListener('keydown', (e) => { if (e.key === 'Escape' && editId !== null) { e.preventDefault(); cancelEdit(); } });
 
   function syncGroupButtons() {
     btnGroup.classList.toggle('active', groupMode === 'shop');
